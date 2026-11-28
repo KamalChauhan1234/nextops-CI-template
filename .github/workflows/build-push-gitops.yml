@@ -1,0 +1,56 @@
+name: Build, Push to ACR & Update GitOps
+on:
+  workflow_call:
+    inputs:
+      image-name:      { required: true, type: string }
+      gitops-app-path: { required: true, type: string }
+      acr-name:        { type: string, default: acrdevtodoacr }
+      context:         { type: string, default: . }
+    secrets:
+      AZURE_CLIENT_ID:       { required: true }
+      AZURE_TENANT_ID:       { required: true }
+      AZURE_SUBSCRIPTION_ID: { required: true }
+      GITOPS_PAT:            { required: true }
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  build-push:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: ACR login
+        run: az acr login --name ${{ inputs.acr-name }}
+
+      - name: Build & push
+        run: |
+          IMAGE=${{ inputs.acr-name }}.azurecr.io/${{ inputs.image-name }}
+          TAG=${GITHUB_SHA::7}
+          docker build -t $IMAGE:$TAG ${{ inputs.context }}
+          docker push $IMAGE:$TAG
+          echo "IMAGE=$IMAGE" >> $GITHUB_ENV
+          echo "TAG=$TAG" >> $GITHUB_ENV
+
+      - name: Checkout GitOps repo
+        uses: actions/checkout@v4
+        with:
+          repository: KamalChauhan1234/nextops-gitops
+          token: ${{ secrets.GITOPS_PAT }}
+          path: gitops
+
+      - name: Update image tag
+        working-directory: gitops/${{ inputs.gitops-app-path }}
+        run: |
+          kustomize edit set image ${{ inputs.image-name }}=$IMAGE:$TAG
+          git config user.name  "github-actions"
+          git config user.email "actions@github.com"
+          git add . && git commit -m "ci: ${{ inputs.image-name }} -> $TAG" && git push
